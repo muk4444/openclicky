@@ -660,6 +660,12 @@ final class CompanionManager: ObservableObject {
     /// Time given to a menu or window to appear after the click.
     static let guidedStepSettleNanoseconds: UInt64 = 700_000_000
 
+    // Apple Notes: what the second turn of a notes request was shown. Only
+    // notes from OpenClicky's own folder ever land here.
+    var notesFollowUpFolderID: String?
+    var notesFollowUpNotes: [Int: OpenClickyFolderNote] = [:]
+    var notesFollowUpUserRequest: String?
+
     /// Anthropic API key for direct Claude requests.
     /// Environment fallback supports Xcode schemes and local launch scripts.
     private static let anthropicAPIKey = AppBundleConfiguration.anthropicAPIKey()
@@ -15828,7 +15834,7 @@ final class CompanionManager: ObservableObject {
         return prefix.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func speakShortSystemResponse(
+    func speakShortSystemResponse(
         _ text: String,
         interruptExisting: Bool = true,
         route: String? = nil,
@@ -16139,6 +16145,7 @@ final class CompanionManager: ObservableObject {
         \(Self.companionVoiceResponseSystemPrompt)
         \(Self.multipleVisualTargetsPrompt)
         \(Self.guidedStepsPrompt)
+        \(Self.notesPrompt)
         \(Self.silentRepliesPromptIfNeeded)
         \(Self.agentModeUnavailablePromptIfNeeded)
         \(inlineWebSearchCapabilityPromptIfAvailable())

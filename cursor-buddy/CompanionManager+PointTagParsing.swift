@@ -48,7 +48,7 @@ extension CompanionManager {
         guard !fragment.contains("]") else { return text }
 
         let upperFragment = fragment.uppercased()
-        let visualPrefixes = ["[POINT", "[RECT", "[SCRIBBLE", "[STEP"]
+        let visualPrefixes = ["[POINT", "[RECT", "[SCRIBBLE", "[STEP", "[NOTES", "[NOTE_CREATE", "[NOTE_APPEND", "[NOTE_REPLACE", "[NOTE_DELETE"]
         let isPartialVisualTag = visualPrefixes.contains { prefix in
             prefix.hasPrefix(upperFragment) || upperFragment.hasPrefix(prefix + ":")
         }
@@ -81,7 +81,7 @@ extension CompanionManager {
     /// left untouched (no trimming or collapsing), so a streamed response
     /// always extends the text extracted from its earlier, shorter state.
     static func extractInlineVisualGuidanceTags(from text: String) -> (spokenText: String, tags: [InlineVisualGuidanceTag]) {
-        let pattern = #"\[(?:POINT|RECT|SCRIBBLE|STEP):[^\]\[]*\]"#
+        let pattern = #"\[(?:POINT|RECT|SCRIBBLE|STEP|NOTES):[^\]\[]*\]"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
             return (text, [])
         }
@@ -108,11 +108,11 @@ extension CompanionManager {
         return (spokenText, tags)
     }
 
-    /// `[POINT:none]` carries no target, and `[STEP:...]` is a control marker
-    /// for step-by-step walkthroughs rather than something to show.
+    /// `[POINT:none]` carries no target, and `[STEP:...]` and `[NOTES:...]`
+    /// are control markers rather than something to show.
     private static func isActionableVisualGuidanceTag(_ tagText: String) -> Bool {
         let upper = tagText.uppercased()
-        return upper != "[POINT:NONE]" && !upper.hasPrefix("[STEP:")
+        return upper != "[POINT:NONE]" && !upper.hasPrefix("[STEP:") && !upper.hasPrefix("[NOTES:")
     }
 
     /// True when the reply ends a walkthrough step and asks OpenClicky to

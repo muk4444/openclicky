@@ -28,7 +28,13 @@ extension CompanionManager {
     /// Claude's response may include a [POINT:x,y:label] tag which triggers
     /// the buddy to fly to that element on screen.
     func sendTranscriptToClaudeWithScreenshot(transcript: String) {
-        rememberMainConversationUserPrompt(transcript, source: "voice_response")
+        // A notes follow-up carries the folder's notes; everything shown or
+        // remembered uses the user's own words instead.
+        if !transcript.hasPrefix(Self.notesFollowUpPrefix) {
+            clearNotesFollowUp()
+        }
+        let displayTranscript = userFacingTranscript(transcript)
+        rememberMainConversationUserPrompt(displayTranscript, source: "voice_response")
         interruptCurrentVoiceResponse()
         let timing = activeRequestTiming
         let plannedVoiceAnalysisModelID: String? = {
@@ -99,6 +105,11 @@ extension CompanionManager {
                     )
                 }
             }
+
+            // Apple Notes: a first reply that asks to open the folder, and a
+            // problem to report after a second reply's changes.
+            var notesFollowUpToStart: String?
+            var notesFailureToReport: String?
 
             do {
                 OpenClickyApplicationUsageLogStore.shared.recordFrontmostApplication(source: "voice_question")
@@ -204,7 +215,7 @@ extension CompanionManager {
                             self.latestVoiceResponseCard = ClickyResponseCard(
                                 source: .voice,
                                 rawText: trimmed,
-                                contextTitle: transcript
+                                contextTitle: displayTranscript
                             )
                             self.updateVoiceResponseCaption(trimmed)
                         },
@@ -259,7 +270,7 @@ extension CompanionManager {
                     self.latestVoiceResponseCard = ClickyResponseCard(
                         source: .voice,
                         rawText: spokenText,
-                        contextTitle: transcript
+                        contextTitle: displayTranscript
                     )
                     self.updateVoiceResponseCaption(spokenText)
                     self.scheduleWidgetSnapshotPublish()
@@ -420,7 +431,10 @@ extension CompanionManager {
                         // Tags can sit anywhere in the reply, one after each
                         // sentence it belongs to. Take them all out of the
                         // spoken text and keep their positions.
-                        let extraction = Self.extractInlineVisualGuidanceTags(from: accumulatedText)
+                        // Note action blocks at the end are never spoken.
+                        let extraction = Self.extractInlineVisualGuidanceTags(
+                            from: Self.textBeforeNoteActions(accumulatedText)
+                        )
                         let parsedSpoken = extraction.spokenText
                         let trimmed = parsedSpoken
                             .replacingOccurrences(of: #" {2,}"#, with: " ", options: .regularExpression)
@@ -445,7 +459,7 @@ extension CompanionManager {
                                 self.latestVoiceResponseCard = ClickyResponseCard(
                                     source: .voice,
                                     rawText: displayed,
-                                    contextTitle: transcript
+                                    contextTitle: displayTranscript
                                 )
                                 self.updateVoiceResponseCaption(displayed)
                             }
@@ -526,7 +540,7 @@ extension CompanionManager {
                 }
 
                 // Parse the visual guidance tag from Claude's response.
-                let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
+                let parseResult = Self.parsePointingCoordinates(from: Self.textBeforeNoteActions(fullResponseText))
                 let spokenText = parseResult.spokenText
 
                 if self.autoEscalateVoiceResponseToAgentIfNeeded(
@@ -551,7 +565,8 @@ extension CompanionManager {
                 // any target falls back to the proactive detector.
                 if actionableInlineCueCount > 0 {
                     print("🎯 Visual guidance cues: \(actionableInlineCueCount), last → \"\(parseResult.elementLabel ?? "target")\"")
-                } else {
+                } else if !Self.responseRequestsNotesAccess(fullResponseText),
+                          !transcript.hasPrefix(Self.notesFollowUpPrefix) {
                     print("🎯 Element pointing: \(parseResult.elementLabel ?? "no element")")
                     await attemptProactiveElementPointingIfUseful(
                         transcript: transcript,
@@ -576,18 +591,34 @@ extension CompanionManager {
                     self.endGuidedSteps(reason: "reply_without_step", releasesHold: false)
                 }
 
+                // Apple Notes. A first reply only asks to open the folder; the
+                // second turn starts once this reply is over. A second reply
+                // carries the changes, which are made right away while its
+                // sentence is still being spoken.
+                let isNotesFollowUp = transcript.hasPrefix(Self.notesFollowUpPrefix)
+                let notesAccessRequested = !isNotesFollowUp && Self.responseRequestsNotesAccess(fullResponseText)
+                if notesAccessRequested {
+                    notesFollowUpToStart = transcript
+                }
+                if isNotesFollowUp {
+                    notesFailureToReport = await self.performNoteActions(from: fullResponseText)
+                }
+
                 // Save this exchange to conversation history (with the point tag
-                // stripped so it doesn't confuse future context)
-                self.rememberVoiceExchange(
-                    userTranscript: transcript,
-                    assistantResponse: spokenText,
-                    reason: "voice_response"
-                )
+                // stripped so it doesn't confuse future context). The first turn
+                // of a notes request is left out; its second turn stands for it.
+                if !notesAccessRequested {
+                    self.rememberVoiceExchange(
+                        userTranscript: displayTranscript,
+                        assistantResponse: spokenText,
+                        reason: "voice_response"
+                    )
+                }
 
                 print("🧠 Conversation history: \(self.conversationHistory.count) active exchanges")
                 do {
                     try codexHomeManager.appendPersistentMemoryEvent(
-                        userRequest: transcript,
+                        userRequest: displayTranscript,
                         agentResponse: spokenText
                     )
                 } catch {
@@ -598,7 +629,7 @@ extension CompanionManager {
                 self.latestVoiceResponseCard = ClickyResponseCard(
                     source: .voice,
                     rawText: spokenText,
-                    contextTitle: transcript
+                    contextTitle: displayTranscript
                 )
                 self.updateVoiceResponseCaption(spokenText)
                 self.scheduleWidgetSnapshotPublish()
@@ -639,7 +670,9 @@ extension CompanionManager {
                     // Use the same tag extraction as the streaming handler,
                     // so this text extends what was emitted character for
                     // character.
-                    let continuationSpoken = Self.extractInlineVisualGuidanceTags(from: continuationText).spokenText
+                    let continuationSpoken = Self.extractInlineVisualGuidanceTags(
+                        from: Self.textBeforeNoteActions(continuationText)
+                    ).spokenText
                     if continuationSpoken.hasPrefix(emittedSpokenSoFar),
                        continuationSpoken.count > emittedSpokenSoFar.count {
                         let tailDelta = String(continuationSpoken.dropFirst(emittedSpokenSoFar.count))
@@ -744,7 +777,7 @@ extension CompanionManager {
                     self.latestVoiceResponseCard = ClickyResponseCard(
                         source: .voice,
                         rawText: spokenText,
-                        contextTitle: transcript
+                        contextTitle: displayTranscript
                     )
                     self.updateVoiceResponseCaption(spokenText, force: true)
                 }
@@ -781,6 +814,11 @@ extension CompanionManager {
                 self.voiceState = .idle
                 self.releasePointingHoldAfterReply()
                 scheduleTransientHideIfNeeded()
+                if let notesRequest = notesFollowUpToStart {
+                    self.startNotesFollowUp(userRequest: notesRequest)
+                } else if let notesFailure = notesFailureToReport {
+                    self.speakShortSystemResponse(notesFailure)
+                }
             }
         }
     }
